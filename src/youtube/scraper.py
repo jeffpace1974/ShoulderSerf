@@ -64,6 +64,7 @@ class YouTubeScraper:
                 'yt-dlp',
                 '--dump-json',
                 '--no-download',
+                '--no-check-certificate',
                 video_url
             ]
             
@@ -91,33 +92,51 @@ class YouTubeScraper:
             return {}
     
     def download_captions(self, video_url: str, lang: str = 'en') -> Optional[str]:
-        """Download captions for a video using yt-dlp."""
+        """Download captions for a video using yt-dlp with proper auto-caption support."""
         try:
             with tempfile.TemporaryDirectory() as temp_dir:
                 cmd = [
                     'yt-dlp',
-                    '--write-subs',
-                    '--write-auto-subs',
-                    '--sub-lang', lang,
+                    '--write-auto-subs',      # Gets auto-generated captions
+                    '--write-subs',           # Also gets manual subs if available
+                    '--sub-langs', 'en.*',    # All English variants
                     '--sub-format', 'vtt',
                     '--skip-download',
+                    '--no-check-certificate',
                     '--output', os.path.join(temp_dir, '%(title)s.%(ext)s'),
+                    '--sleep-interval', '2',   # Rate limiting protection
+                    '--max-sleep-interval', '5',
                     video_url
                 ]
-                
-                result = subprocess.run(cmd, capture_output=True, text=True)
-                
-                # Find the downloaded VTT file
-                vtt_files = [f for f in os.listdir(temp_dir) if f.endswith('.vtt')]
-                
+
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+
+                # Find VTT files with better pattern matching
+                vtt_files = []
+                for f in os.listdir(temp_dir):
+                    if f.endswith('.vtt') and ('en' in f.lower() or 'auto' in f.lower()):
+                        vtt_files.append(f)
+
                 if vtt_files:
-                    vtt_path = os.path.join(temp_dir, vtt_files[0])
-                    with open(vtt_path, 'r', encoding='utf-8') as f:
-                        return f.read()
+                    # Prefer auto-generated captions if multiple files
+                    vtt_file = None
+                    for f in vtt_files:
+                        if 'auto' in f.lower():
+                            vtt_file = f
+                            break
+                    if not vtt_file:
+                        vtt_file = vtt_files[0]
+
+                    vtt_path = os.path.join(temp_dir, vtt_file)
+                    with open(vtt_path, 'r', encoding='utf-8') as file:
+                        return file.read()
                 else:
                     logger.warning(f"No captions found for video: {video_url}")
                     return None
-                    
+
+        except subprocess.TimeoutExpired:
+            logger.error(f"Timeout downloading captions for: {video_url}")
+            return None
         except subprocess.CalledProcessError as e:
             logger.error(f"Failed to download captions: {e.stderr}")
             return None
@@ -199,7 +218,8 @@ class YouTubeScraper:
             cmd = [
                 'yt-dlp',
                 '--flat-playlist',
-                '--dump-json'
+                '--dump-json',
+                '--no-check-certificate'
             ]
             
             if max_videos and max_videos > 0:
